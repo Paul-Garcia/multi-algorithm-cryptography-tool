@@ -1,0 +1,490 @@
+#!/usr/bin/python3
+import argparse
+import sys
+import os
+import base64
+import random
+import secrets
+
+
+parser = argparse.ArgumentParser(description="the MESSAGE is read from standard input")
+algorithm_group = parser.add_mutually_exclusive_group(required=True)
+algorithm_group.add_argument("-xor", action="store_true", help="computation using XOR algorithm")
+algorithm_group.add_argument("-aes", action="store_true", help="computation using AES algorithm")
+algorithm_group.add_argument("-rsa", action="store_true", help="computation using RSA algorithm")
+algorithm_group.add_argument("-pgp", action="store_true", help="computation using PGP algorithm")
+mode_group = parser.add_mutually_exclusive_group(required=False)
+mode_group.add_argument("-d", action="store_true", help="MESSAGE is clear and we want to cipher it")
+mode_group.add_argument("-c", action="store_true", help="MESSAGE is ciphered and we want to decipher it")
+parser.add_argument("-t", action="store_true", help="text mode")
+parser.add_argument("-b", action="store_true", help="block mode: for xor and aes, only works on one block\nMESSAGE and KEY must be of the same size")
+parser.add_argument("-g", nargs=2, metavar=("P", "Q"), help="for RSA only: generate a public and private key pair from the prime number P and Q")
+parser.add_argument("KEY",nargs='?', default=None, help="KEY")
+args = parser.parse_args()
+
+if (((args.xor or args.aes) and args.g) or (args.rsa and args.b)):
+    sys.exit(84)
+
+args = parser.parse_args()
+
+mix_matrix = [
+        [0x02, 0x03, 0x01, 0x01],
+        [0x01, 0x02, 0x03, 0x01],
+        [0x01, 0x01, 0x02, 0x03],
+        [0x03, 0x01, 0x01, 0x02]
+    ]
+
+Rcon = ( 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36)
+Sbox = (
+        0x63, 0x7C, 0x77, 0x7B, 0xF2, 0x6B, 0x6F, 0xC5, 0x30, 0x01, 0x67, 0x2B, 0xFE, 0xD7, 0xAB, 0x76,
+        0xCA, 0x82, 0xC9, 0x7D, 0xFA, 0x59, 0x47, 0xF0, 0xAD, 0xD4, 0xA2, 0xAF, 0x9C, 0xA4, 0x72, 0xC0,
+        0xB7, 0xFD, 0x93, 0x26, 0x36, 0x3F, 0xF7, 0xCC, 0x34, 0xA5, 0xE5, 0xF1, 0x71, 0xD8, 0x31, 0x15,
+        0x04, 0xC7, 0x23, 0xC3, 0x18, 0x96, 0x05, 0x9A, 0x07, 0x12, 0x80, 0xE2, 0xEB, 0x27, 0xB2, 0x75,
+        0x09, 0x83, 0x2C, 0x1A, 0x1B, 0x6E, 0x5A, 0xA0, 0x52, 0x3B, 0xD6, 0xB3, 0x29, 0xE3, 0x2F, 0x84,
+        0x53, 0xD1, 0x00, 0xED, 0x20, 0xFC, 0xB1, 0x5B, 0x6A, 0xCB, 0xBE, 0x39, 0x4A, 0x4C, 0x58, 0xCF,
+        0xD0, 0xEF, 0xAA, 0xFB, 0x43, 0x4D, 0x33, 0x85, 0x45, 0xF9, 0x02, 0x7F, 0x50, 0x3C, 0x9F, 0xA8,
+        0x51, 0xA3, 0x40, 0x8F, 0x92, 0x9D, 0x38, 0xF5, 0xBC, 0xB6, 0xDA, 0x21, 0x10, 0xFF, 0xF3, 0xD2,
+        0xCD, 0x0C, 0x13, 0xEC, 0x5F, 0x97, 0x44, 0x17, 0xC4, 0xA7, 0x7E, 0x3D, 0x64, 0x5D, 0x19, 0x73,
+        0x60, 0x81, 0x4F, 0xDC, 0x22, 0x2A, 0x90, 0x88, 0x46, 0xEE, 0xB8, 0x14, 0xDE, 0x5E, 0x0B, 0xDB,
+        0xE0, 0x32, 0x3A, 0x0A, 0x49, 0x06, 0x24, 0x5C, 0xC2, 0xD3, 0xAC, 0x62, 0x91, 0x95, 0xE4, 0x79,
+        0xE7, 0xC8, 0x37, 0x6D, 0x8D, 0xD5, 0x4E, 0xA9, 0x6C, 0x56, 0xF4, 0xEA, 0x65, 0x7A, 0xAE, 0x08,
+        0xBA, 0x78, 0x25, 0x2E, 0x1C, 0xA6, 0xB4, 0xC6, 0xE8, 0xDD, 0x74, 0x1F, 0x4B, 0xBD, 0x8B, 0x8A,
+        0x70, 0x3E, 0xB5, 0x66, 0x48, 0x03, 0xF6, 0x0E, 0x61, 0x35, 0x57, 0xB9, 0x86, 0xC1, 0x1D, 0x9E,
+        0xE1, 0xF8, 0x98, 0x11, 0x69, 0xD9, 0x8E, 0x94, 0x9B, 0x1E, 0x87, 0xE9, 0xCE, 0x55, 0x28, 0xDF,
+        0x8C, 0xA1, 0x89, 0x0D, 0xBF, 0xE6, 0x42, 0x68, 0x41, 0x99, 0x2D, 0x0F, 0xB0, 0x54, 0xBB, 0x16
+        )
+Sbox_inv = (
+        0x52, 0x09, 0x6A, 0xD5, 0x30, 0x36, 0xA5, 0x38, 0xBF, 0x40, 0xA3, 0x9E, 0x81, 0xF3, 0xD7, 0xFB,
+        0x7C, 0xE3, 0x39, 0x82, 0x9B, 0x2F, 0xFF, 0x87, 0x34, 0x8E, 0x43, 0x44, 0xC4, 0xDE, 0xE9, 0xCB,
+        0x54, 0x7B, 0x94, 0x32, 0xA6, 0xC2, 0x23, 0x3D, 0xEE, 0x4C, 0x95, 0x0B, 0x42, 0xFA, 0xC3, 0x4E,
+        0x08, 0x2E, 0xA1, 0x66, 0x28, 0xD9, 0x24, 0xB2, 0x76, 0x5B, 0xA2, 0x49, 0x6D, 0x8B, 0xD1, 0x25,
+        0x72, 0xF8, 0xF6, 0x64, 0x86, 0x68, 0x98, 0x16, 0xD4, 0xA4, 0x5C, 0xCC, 0x5D, 0x65, 0xB6, 0x92,
+        0x6C, 0x70, 0x48, 0x50, 0xFD, 0xED, 0xB9, 0xDA, 0x5E, 0x15, 0x46, 0x57, 0xA7, 0x8D, 0x9D, 0x84,
+        0x90, 0xD8, 0xAB, 0x00, 0x8C, 0xBC, 0xD3, 0x0A, 0xF7, 0xE4, 0x58, 0x05, 0xB8, 0xB3, 0x45, 0x06,
+        0xD0, 0x2C, 0x1E, 0x8F, 0xCA, 0x3F, 0x0F, 0x02, 0xC1, 0xAF, 0xBD, 0x03, 0x01, 0x13, 0x8A, 0x6B,
+        0x3A, 0x91, 0x11, 0x41, 0x4F, 0x67, 0xDC, 0xEA, 0x97, 0xF2, 0xCF, 0xCE, 0xF0, 0xB4, 0xE6, 0x73,
+        0x96, 0xAC, 0x74, 0x22, 0xE7, 0xAD, 0x35, 0x85, 0xE2, 0xF9, 0x37, 0xE8, 0x1C, 0x75, 0xDF, 0x6E,
+        0x47, 0xF1, 0x1A, 0x71, 0x1D, 0x29, 0xC5, 0x89, 0x6F, 0xB7, 0x62, 0x0E, 0xAA, 0x18, 0xBE, 0x1B,
+        0xFC, 0x56, 0x3E, 0x4B, 0xC6, 0xD2, 0x79, 0x20, 0x9A, 0xDB, 0xC0, 0xFE, 0x78, 0xCD, 0x5A, 0xF4,
+        0x1F, 0xDD, 0xA8, 0x33, 0x88, 0x07, 0xC7, 0x31, 0xB1, 0x12, 0x10, 0x59, 0x27, 0x80, 0xEC, 0x5F,
+        0x60, 0x51, 0x7F, 0xA9, 0x19, 0xB5, 0x4A, 0x0D, 0x2D, 0xE5, 0x7A, 0x9F, 0x93, 0xC9, 0x9C, 0xEF,
+        0xA0, 0xE0, 0x3B, 0x4D, 0xAE, 0x2A, 0xF5, 0xB0, 0xC8, 0xEB, 0xBB, 0x3C, 0x83, 0x53, 0x99, 0x61,
+        0x17, 0x2B, 0x04, 0x7E, 0xBA, 0x77, 0xD6, 0x26, 0xE1, 0x69, 0x14, 0x63, 0x55, 0x21, 0x0C, 0x7D
+        )
+
+
+def little_endian(hex_int):
+    hex_str = "{:x}".format(hex_int)
+    if len(hex_str) % 2 != 0:
+        hex_str = '0' + hex_str
+    byte_str = bytes.fromhex(hex_str)
+    result = int.from_bytes(byte_str, byteorder='little')
+    return result
+
+def string_to_hex(hex_string):
+    byte_array = [int(hex_string[i:i+2], 16) for i in range(0, len(hex_string), 2)]
+    return byte_array
+
+def bytes_to_string(byte_array):
+    hex_string = ''.join(format(byte, '02x') for byte in byte_array)
+    return hex_string
+
+def apply_xor(message, key):
+    result = [m ^ k for m, k in zip(message, key)]
+    return result
+
+def gcd_extended(a, b):
+    if a == 0:
+        return b, 0, 1
+    else:
+        gcd, x, y = gcd_extended(b % a, a)
+        return gcd, y - (b // a) * x, x
+
+def mod_inverse(e, phi_n):
+    _, d, _ = gcd_extended(e, phi_n)
+    return d % phi_n if d >= 0 else phi_n + d
+
+def generate_rsa_keys(p, q):
+    n = little_endian(p * q)
+    phi_n = ((p - 1) * (q - 1))
+    e = 0x010001
+    d = little_endian(mod_inverse(e, phi_n))
+    public_key = "010001-{:x}".format(n)
+    private_key = "{:x}-{:x}".format(d, n)
+    return public_key, private_key
+
+def crypt_xor():
+    message = input()
+    key = args.KEY
+    if (args.b and len(message) != len(key)):
+        exit(84)
+    message = string_to_hex(message)
+    key = string_to_hex(key)
+    return bytes_to_string(apply_xor(message, key))
+
+def decrypt_xor():
+    message = input()
+    key = args.KEY
+    if (args.b and len(message) != len(key)):
+        exit(84)
+    message = string_to_hex(message)
+    key = string_to_hex(key)
+    return bytes_to_string(apply_xor(message, key))
+
+def rsa_encrypt(mess):
+    message = little_endian(int(mess, 16))
+    key = little_endian(int(args.KEY[7:], 16))
+    if (args.b and len(message) != len(key)):
+        exit(84)
+    e = 0x010001
+    c = little_endian(pow(message, e, key))
+    return c
+
+# ------------------paul
+
+def aes_key_to_tab_key(key):
+    string_bin  = []
+    for i in range(0, len(key), 2):
+        hex_byte_char = key[i:i+2]
+        binary_byte = int(hex_byte_char, 16)
+        string_bin.append(binary_byte)
+    key_tab = [[],[],[],[]]
+    num = 0
+    for x in range(0, 4):
+        for y in range(0, 4):
+            key_tab[x].append(string_bin[num])
+            num += 1
+    return key_tab
+
+def aes_mess_to_tab_mess_128(mess):
+    string_bin  = []
+    for i in range(0, len(mess), 2):
+        hex_byte_char = mess[i:i+2]
+        binary_byte = int(hex_byte_char, 16)
+        string_bin.append(binary_byte)
+    key_tab = [[],[],[],[]]
+    num = 0
+    for x in range(0, 4):
+        for y in range(0, 4):
+            key_tab[y].append(string_bin[num])
+            num += 1
+    return key_tab
+
+def aes_mess_to_tab_mess():
+    mess = input()
+    string_int  = []
+    for i in mess:
+        string_int.append(ord(i))
+    mess_tab = [[],[],[],[]]
+    num = 0
+    for x in range(0, 4):
+        for y in range(0, 4):
+            mess_tab[y].append(string_int[num])
+            num += 1
+    return mess_tab
+
+def mix_columns(state):
+    mix_matrix = [
+        [0x02, 0x03, 0x01, 0x01],
+        [0x01, 0x02, 0x03, 0x01],
+        [0x01, 0x01, 0x02, 0x03],
+        [0x03, 0x01, 0x01, 0x02]
+    ]
+
+    new_state = [[0] * 4 for _ in range(4)]
+
+    for col in range(4):
+        for row in range(4):
+            result = 0
+            for i in range(4):
+                result ^= gf_mult(mix_matrix[row][i], state[i][col])
+            new_state[row][col] = result
+
+    return new_state
+
+
+def inv_mix_columns(state):
+    mix_matrix = [
+        [0x0e, 0x0b, 0x0d, 0x09],
+        [0x09, 0x0e, 0x0b, 0x0d],
+        [0x0d, 0x09, 0x0e, 0x0b],
+        [0x0b, 0x0d, 0x09, 0x0e]
+    ]
+
+    new_state = [[0] * 4 for _ in range(4)]
+
+    for col in range(4):
+        for row in range(4):
+            result = 0
+            for i in range(4):
+                result ^= gf_mult(mix_matrix[row][i], state[i][col])
+            new_state[row][col] = result
+
+    return new_state
+
+
+def gf_mult(a, b):
+    p = 0
+    for c in range(8):
+        if b & 1:
+            p ^= a
+        a <<= 1
+        if a & 0x100:
+            a ^= 0x11b
+        b >>= 1
+    return p
+
+def Shift_one(tab_4, number):
+    while number > 0:
+        first_elem = tab_4[0]
+        tab_4.pop(0)
+        tab_4 = tab_4 + [first_elem]
+        number -= 1
+    return tab_4
+
+def Shift_Rows(tab_mess):
+    output_tab = []
+    num = 0
+    for i in tab_mess:
+        tab_4 = Shift_one(i, num)
+        output_tab.append(tab_4)
+        num += 1
+    return output_tab
+
+
+
+
+def inv_Shift_one(tab_4, number):
+    while number > 0:
+        first_elem = tab_4[-1]
+        tab_4.pop(-1)
+        tab_4 = [first_elem] + tab_4
+        number -= 1
+    return tab_4
+
+def inv_Shift_Rows(tab_mess):
+    output_tab = []
+    num = 0
+    for i in tab_mess:
+        tab_4 = inv_Shift_one(i, num)
+        output_tab.append(tab_4)
+        num += 1
+    return output_tab
+
+
+
+
+def Add_Round_key(tab_key, tab_mess):
+    output_tab = [[],[],[],[]]
+    for x in range (0, 4):
+        for y in range (0, 4):
+            output_tab[x].append(tab_mess[x][y] ^ tab_key[x][y])
+    return output_tab
+
+def sub_bytes_row(row_mess, is_inv):
+    masque_forts = 0b11110000
+    masque_faible = 0b00001111
+    output_tab = []
+    for y in range (0, 4):
+        bits_forts = (row_mess[y] & masque_forts) >> 4
+        bits_faibles = (row_mess[y] & masque_faible)
+        if not is_inv:
+            output_tab.append(Sbox[(bits_forts * 16) + bits_faibles])
+        else:
+            output_tab.append(Sbox_inv[(bits_forts * 16) + bits_faibles]) 
+    # print(output_tab)
+    return output_tab
+
+
+def sub_bytes(tab_mess):
+    output_tab = [[],[],[],[]]
+    for x in range (0, 4):
+        output_tab[x] = sub_bytes_row(tab_mess[x], False)
+    return output_tab
+
+def inv_sub_bytes(tab_mess):
+    output_tab = [[],[],[],[]]
+    for x in range (0, 4):
+        output_tab[x] = sub_bytes_row(tab_mess[x], True)
+    return output_tab
+
+
+
+def print_row_exa(row):
+    for x in row:
+        print(hex(x), end=' ')
+
+def print_tab_exa(tab):
+    for i in tab:
+        print_row_exa(i)
+        print("", end=',')
+    print("")
+
+
+def get_line(x, tab_key):
+    return [tab_key[0][x], tab_key[1][x], tab_key[2][x], tab_key[3][x]]
+
+def xor_row(new_row, tab_row, rcon):
+    rcon_tab = [rcon, 0x00, 0x00, 0x00]
+    res = []
+    for x in range (0, 4):
+        res.append(new_row[x] ^ tab_row[x] ^ rcon_tab[x])
+    return res
+
+def xor_row_2(new_row, tab_row):
+    res = []
+    for x in range (0, 4):
+        res.append(new_row[x] ^ tab_row[x])
+    return res
+
+def gen_first_line(num, tab_key):
+    line = []
+    line = tab_key[3].copy()
+    line = Shift_one(line, 1)
+    line = sub_bytes_row(line, False)
+    line = (xor_row(line, tab_key[0], Rcon[num]))
+    return line
+
+def gen_line(w_1, w_4):
+    line = xor_row_2(w_1, w_4)
+    return line
+
+    
+def convert_keys(all_keys):
+    all_keys_new = []
+    for key in all_keys:
+        key_tab = [[],[],[],[]]
+        for x in range(0, 4):
+            for y in range(0, 4):
+                key_tab[y].append(key[x][y])
+        all_keys_new.append(key_tab)
+    return all_keys_new
+
+def create_keys(tab_key):
+    all_keys = [tab_key]
+    for num in range (0, 10):
+        new_key = []
+        new_key.append(gen_first_line(num, all_keys[num]))
+        for x in range (1, 4):
+            new_key.append(gen_line(new_key[-1], all_keys[num][x]))
+        all_keys.append(new_key)
+    all_keys = convert_keys(all_keys)
+    return all_keys
+    
+
+def get_hex_array_string(arr):
+    hex_string_list = []
+    for x in range(4):
+        for y in range(4):
+            hex_value = hex(arr[y][x])[2:].zfill(2)
+            hex_string_list.append(hex_value)
+    return ''.join(hex_string_list)
+
+
+def aes_encrypt(key, tab_mess):
+    all_keys = create_keys(key)
+    tab_mess = Add_Round_key(tab_mess, all_keys[0])
+    for rounds in range(1, 10):
+        tab_mess = sub_bytes(tab_mess)
+        tab_mess = Shift_Rows(tab_mess)
+        tab_mess = mix_columns(tab_mess)
+        tab_mess = Add_Round_key(tab_mess, all_keys[rounds])
+    tab_mess = sub_bytes(tab_mess)
+    tab_mess = Shift_Rows(tab_mess)
+    tab_mess = Add_Round_key(tab_mess, all_keys[10])
+    return get_hex_array_string(tab_mess)
+
+def aes_decrypt(key, tab_mess):
+    all_keys = create_keys(key)
+    tab_mess = Add_Round_key(tab_mess, all_keys[10])
+    for rounds in range(9, 0, -1):
+        tab_mess = inv_Shift_Rows(tab_mess)
+        tab_mess = inv_sub_bytes(tab_mess)
+        tab_mess = Add_Round_key(tab_mess, all_keys[rounds])
+        tab_mess = inv_mix_columns(tab_mess)
+    tab_mess = inv_Shift_Rows(tab_mess)
+    tab_mess = inv_sub_bytes(tab_mess)
+    tab_mess = Add_Round_key(tab_mess, all_keys[0])
+    return get_hex_array_string(tab_mess)
+
+def aes(mess, key):
+    if len(mess) % 32 != 0:
+        mess = mess.ljust(len(mess) + (32 - len(mess) % 32), '0')
+    mess = [mess[i:i+32] for i in range(0, len(mess), 32)]
+    tab_mess = []
+    for part_mess in mess:
+        tab_mess.append(aes_mess_to_tab_mess_128(part_mess))
+    res = ""
+    for exa_mess in tab_mess:
+        if (args.c):
+            res = res + aes_encrypt(key, exa_mess)
+        elif (args.d):
+            res = res + aes_decrypt(key, exa_mess)
+    return res.rstrip('0') if args.d else res
+
+def generate_random_key():
+    random_bytes = secrets.token_bytes(16)
+    random_key_hex = secrets.token_hex(16)
+    return random_key_hex
+
+def text_to_exa(text_mess):
+    hex_representation = hex(int.from_bytes(text_mess.encode(), byteorder='big'))[2:]
+    return hex_representation
+
+def exa_to_text(text_mess):
+    ascii_string = bytes.fromhex(text_mess).decode('utf-8')
+    return ascii_string
+
+# ------------------paul
+
+
+
+
+if (args.xor and args.c):
+    print(crypt_xor())
+elif (args.xor and args.d):
+    print(decrypt_xor())
+elif (args.rsa and args.g):
+    p, q = little_endian(int(args.g[0], 16)), little_endian(int(args.g[1], 16))
+    public_key, private_key = generate_rsa_keys(p, q)
+    print(f"public key: {public_key}")
+    print(f"private key: {private_key}")
+elif (args.rsa and args.c):
+    print("{:x}".format(rsa_encrypt(input())))
+elif (args.rsa and args.d):
+    message = little_endian(int(input(), 16))
+    n, d = little_endian(int(args.KEY.split("-")[0], 16)), little_endian(int(args.KEY.split("-")[1], 16))
+    m = little_endian(pow(message, n, d))
+    print("{:x}".format(m))
+elif (args.aes and args.b):
+    mess = text_to_exa(input()) if args.t and args.c else input()
+    if(len(mess) != 32 or len(args.KEY) != 32):
+        sys.exit(84)
+    key = aes_key_to_tab_key(args.KEY)
+    print (exa_to_text(aes(mess, key)) if args.t and args.d else aes(mess, key), end='')
+elif (args.aes and not args.b):
+    mess = text_to_exa(input()) if args.t and args.c else input()
+    key = aes_key_to_tab_key(args.KEY)
+    print (exa_to_text(aes(mess, key)) if args.t and args.d else aes(mess, key), end='')
+elif (args.pgp and args.c):
+    random_key = generate_random_key()
+    key = aes_key_to_tab_key(random_key)
+    mess = text_to_exa(input()) if args.t else input()
+    mess_enc = aes(mess, key)
+    key_enc = rsa_encrypt(random_key)
+    print("{:x}".format(key_enc))
+    print(mess_enc)
+elif (args.pgp and args.d):
+    cry_key = input()
+    cry_mess = input()
+    message = little_endian(int(cry_key, 16))
+    n, d = little_endian(int(args.KEY.split("-")[0], 16)), little_endian(int(args.KEY.split("-")[1], 16))
+    key = "{:x}".format(little_endian(pow(message, n, d)))
+    key = aes_key_to_tab_key(key)
+    mess = aes(cry_mess, key)
+    print(exa_to_text(mess.rstrip('0')) if args.t else mess, end='')
+
+
+
+
+    
